@@ -38,12 +38,19 @@ BepInEx 配置节：KK 为 `Miuna_KKHelper`，KKS 为 `Miuna_KKSHelper`（热键
 
 面板只在 **Studio** / **Maker** 下可用。
 
-### Maker 角色卡评分与喜欢（1.2.5）
+### KK 角色 Az 预览
+
+自 MiunaKKHelper 1.2.18 起，Az 预览与 ReShade 总开关迁到 KKUnityExporter 1.3.45 的第四个「调试」Tab。导出器默认热键为 **Alt+E**。MiunaKKHelper 仍负责 Maker 主相机残影修正。
+
+ReShade 按钮使用原有的 GlobalToggle 持久设置。需要重建桥接时，用 `Native/ReShadeControl/build.cmd` 编译，再把 `MiunaReShadeControl.addon64` 放在 KK 的 `dxgi.dll` 旁。
+
+### Maker 角色卡评分、喜欢与标签
 
 在 Maker 的「角色读取」列表外侧会出现收藏面板，无需打开 Alt+M。
 
 - **未选中卡片**：同一位置变成筛选面板。`4 分` / `5 分` / `喜欢` 可多选；未勾选时显示全部，勾选后显示符合任一项的卡。原版分类筛选仍生效。
-- **选中卡片**：面板回到打分/喜欢。
+- **选中卡片**：面板提供打分、喜欢和标签编辑。
+- **标签**：选中未打标签的卡片时，输入框预填「Az适配」。多个标签用逗号分隔，点「保存」后显示在角色卡缩略图右上角。已喜欢的角色卡把标签放在爱心下方。清空输入后保存可移除标签。
 
 - **4 分**：静态蓝色金属圆角框；**5 分**：金属渐变、内金线、四角雕边，五层火线/辉光按真实周长匀速绕行，3 秒一圈。边框不显示星星、数字或品质徽标。
 - 选中面板下方显示大图预览，与列表共用 CardFrameGraphic。透明中心、不拦截点击。只有可见金卡以 30Hz 更新绕行动画（卡之间错帧），路径点缓存，每条火线一层辉光+一层芯，避免网页那种多层 Screen 叠画。
@@ -55,7 +62,7 @@ BepInEx 配置节：KK 为 `Miuna_KKHelper`，KKS 为 `Miuna_KKSHelper`（热键
 
 数据自动保存到 `BepInEx/config/org.miuna.plugins.KKHelper.card-preferences.xml`（KKS 为 `org.miuna.plugins.KKSHelper.card-preferences.xml`）。
 PNG 不会被改写；每次替换保存保留 `.bak`。读取损坏文件时停止写入并提示日志，避免覆盖旧收藏。
-标记使用 dataID → { Rating, Favorite } 字典，XML v2 以 dataId 保存。直接链接共享导出器的 CardPngIdentity 源码：完整原卡文件 MD5 的十六进制文本格式化为 GUID（不是 new Guid(md5Bytes) 的字节顺序）。
+标记按 dataID 保存评分、喜欢与标签，XML v2 中的 `tags` 属性可省略。直接链接共享导出器的 CardPngIdentity 源码：完整原卡文件 MD5 的十六进制文本格式化为 GUID（不是 new Guid(md5Bytes) 的字节顺序）。
 相同字节的副本、改名和移动共享标记；修改或重新保存导致文件字节改变会产生新身份。路径只用于读取文件和以文件长度/修改时间缓存 ID，可见卡片每 2 秒检查失效，不逐帧哈希。
 自动迁移 v1 路径记录；相同文件合并取最高评分和喜欢的并集；找不到/无法读取的旧路径保留待迁移。保存使用原子替换及 .bak，不改写 PNG。
 

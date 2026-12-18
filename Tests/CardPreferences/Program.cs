@@ -80,6 +80,32 @@ public static class CardPreferenceTests
             Check(File.Exists(file+".bak"), "backup");
             store.Set(card, 0, false);
             Check(new CardPreferenceStore(file, temp).Get(card).Rating == 0 && !File.ReadAllText(file).Contains("<card "), "clear");
+
+            store.SetTags(card, "  校服，红色 & <舞台>、ABC, abc, , 校服 ");
+            const string tags = "校服, 红色 & <舞台>, ABC";
+            store = new CardPreferenceStore(file, temp);
+            Check(store.Get(card).Tags == tags && store.Get(card).Rating == 0, "tags-only Unicode record reloads with normalized separators and unique tags");
+            File.Copy(card, copy, true);
+            Check(store.Get(copy).Tags == tags && store.Get(copy+"renamed").Tags == null, "tags follow identity instead of path");
+            store.Set(card, 5, true);
+            Check(store.Get(card).Tags == tags, "rating and favorite changes preserve tags");
+            store.Set(card, 0, false);
+            Check(store.Get(card).Tags == tags, "clearing rating and favorite preserves tags-only entry");
+            store.Set(card, 4, true);
+            store.SetTags(card, "，, ");
+            store = new CardPreferenceStore(file, temp);
+            Check(store.Get(card).Tags == null && store.Get(card).Rating == 4 && store.Get(card).Favorite, "clearing tags preserves rating and favorite");
+            store.Set(card, 0, false);
+            store.SetTags(card, "临时标签");
+            string beforeTagWrite = File.ReadAllText(file);
+            int beforeTagRevision = store.Revision;
+            rejected = false;
+            try { store.SetTags(card, "bad\u0001"); } catch (ArgumentException) { rejected = true; }
+            Check(rejected && store.Revision == beforeTagRevision && store.Get(card).Tags == "临时标签"
+                && File.ReadAllText(file) == beforeTagWrite, "failed tag write preserves previous data");
+            store.SetTags(card, "");
+            Check(!File.ReadAllText(file).Contains("<card "), "clearing the last tag removes an otherwise empty record");
+
             File.WriteAllText(file, "<cardPreferences version='1'><card path='card.png' rating='4' favorite='False'/><card path='missing.png' rating='5' favorite='True'/></cardPreferences>");
             store = new CardPreferenceStore(file, temp);
             Check(store.Get(card).Rating == 4 && File.ReadAllText(file).Contains("dataId="), "migration");
@@ -91,6 +117,14 @@ public static class CardPreferenceTests
             File.Copy(card, Path.Combine(temp, "same.png"));
             store = new CardPreferenceStore(file, temp);
             Check(store.Get(card).Rating == 5 && store.Get(card).Favorite, "duplicate merge");
+            string lateCopy = Path.Combine(temp, "late-copy.png");
+            File.WriteAllText(file, "<cardPreferences version='2'><card dataId='" + idA
+                + "' rating='4' favorite='False' tags='校服'/><card path='late-copy.png' rating='5' favorite='True' tags='礼服'/></cardPreferences>");
+            store = new CardPreferenceStore(file, temp);
+            File.Copy(card, lateCopy);
+            CardPreference merged = store.Get(lateCopy);
+            Check(merged.Rating == 5 && merged.Favorite && merged.Tags == "校服, 礼服"
+                && new CardPreferenceStore(file, temp).Get(card).Tags == merged.Tags, "late legacy duplicate merges tags into the existing identity");
             File.WriteAllText(file, "broken XML");
             rejected = false;
             try { new CardPreferenceStore(file, temp); } catch(Exception) { rejected = true; }

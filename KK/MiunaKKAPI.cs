@@ -16,7 +16,7 @@ public class MiunaKKAPI : BaseUnityPlugin
 {
     public const string PluginName = "MiunaKKHelper";
     public const string GUID = "org.miuna.plugins.KKHelper";
-    public const string Version = "1.2.9";
+    public const string Version = "1.2.18";
 
     internal new static ManualLogSource Logger;
 

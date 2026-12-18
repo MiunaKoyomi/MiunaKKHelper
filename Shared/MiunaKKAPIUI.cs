@@ -42,7 +42,16 @@ public class MiunaKKAPIUI : MonoBehaviour
     /// <summary>IMGUI 色块用：GUI.backgroundColor 在游戏皮肤下染不上色。</summary>
     static Texture2D _imguiWhitePixel;
 
-    void OnDestroy() => _theme?.Dispose();
+#if KK
+    readonly MakerCameraColorCleanup _makerCameraCleanup = new MakerCameraColorCleanup();
+    void OnEnable() => _makerCameraCleanup.Start();
+    void OnDisable() => _makerCameraCleanup.Dispose();
+#endif
+
+    void OnDestroy()
+    {
+        _theme?.Dispose();
+    }
 
     void Update()
     {
@@ -53,7 +62,9 @@ public class MiunaKKAPIUI : MonoBehaviour
             return;
         }
         if (KoikatuAPI.GetCurrentGameMode() != GameMode.Studio && KoikatuAPI.GetCurrentGameMode() != GameMode.Maker)
+        {
             UIActive = false;
+        }
     }
 
     void LateUpdate()
@@ -183,6 +194,7 @@ public class MiunaKKAPIUI : MonoBehaviour
         _foldAmbient = cfg.Bind("UI", "FoldAmbient", true, "展开「Studio 环境光」");
         _foldSceneName = cfg.Bind("UI", "FoldSceneName", true, "展开「场景名」");
     }
+
 
     bool DrawFoldout(string title, ConfigEntry<bool> entry, UiTone tone)
     {

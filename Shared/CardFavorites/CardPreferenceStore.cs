@@ -6,11 +6,17 @@ using KoikatsuPipeline.PngLoading;
 
 namespace MiunaKKHelper.CardFavorites;
 
-public struct CardPreference { public int Rating; public bool Favorite; }
+public struct CardPreference
+{
+    public int Rating;
+    public bool Favorite;
+    public string Tags;
+}
 
 /// <summary>Original file dataID -> personal metadata. Never writes card files.</summary>
 public sealed class CardPreferenceStore
 {
+    static readonly char[] TagSeparators = { ',', '，', '、', '\r', '\n' };
     readonly string filePath, gameRoot;
     Dictionary<string, CardPreference> entries = new(StringComparer.OrdinalIgnoreCase);
     Dictionary<string, CardPreference> legacy = new(StringComparer.OrdinalIgnoreCase);
@@ -43,7 +49,7 @@ public sealed class CardPreferenceStore
             if (!int.TryParse(el.GetAttribute("rating"), out rating) || !ValidRating(rating)
                 || !bool.TryParse(el.GetAttribute("favorite"), out favorite))
                 throw new IOException("Invalid card preference record.");
-            var value = new CardPreference { Rating = rating, Favorite = favorite };
+            var value = new CardPreference { Rating = rating, Favorite = favorite, Tags = NormalizeTags(el.GetAttribute("tags")) };
             string id = CardPngIdentity.Normalize(el.GetAttribute("dataId"));
             if (root.GetAttribute("version") == "2" && el.HasAttribute("dataId") && id == null)
                 throw new IOException("Invalid card dataID.");
@@ -60,9 +66,7 @@ public sealed class CardPreferenceStore
             catch (IOException) { continue; }
             catch (UnauthorizedAccessException) { continue; }
             CardPreference old;
-            if (entries.TryGetValue(id, out old))
-                entries[id] = new CardPreference { Rating = Math.Max(old.Rating, pair.Value.Rating), Favorite = old.Favorite || pair.Value.Favorite };
-            else entries[id] = pair.Value;
+            entries[id] = entries.TryGetValue(id, out old) ? Merge(old, pair.Value) : pair.Value;
             remaining.Remove(pair.Key);
             migrated = true;
         }
@@ -70,6 +74,30 @@ public sealed class CardPreferenceStore
     }
 
     static bool ValidRating(int rating) => rating == 0 || rating == 4 || rating == 5;
+
+    static string NormalizeTags(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        var tags = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string part in text.Split(TagSeparators))
+        {
+            string tag = part.Trim();
+            if (tag.Length != 0 && seen.Add(tag)) tags.Add(tag);
+        }
+        return tags.Count == 0 ? null : string.Join(", ", tags.ToArray());
+    }
+
+    static CardPreference Merge(CardPreference current, CardPreference previous)
+    {
+        return new CardPreference
+        {
+            Rating = Math.Max(current.Rating, previous.Rating),
+            Favorite = current.Favorite || previous.Favorite,
+            Tags = NormalizeTags(current.Tags + "," + previous.Tags)
+        };
+    }
+
     string FullPath(string path)
     {
         if (string.IsNullOrEmpty(path)) throw new ArgumentException("Card path is empty.");
@@ -91,25 +119,51 @@ public sealed class CardPreferenceStore
 
     public CardPreference Get(string cardPath)
     {
-        CardPreference value;
         string full = FullPath(cardPath);
         string id = GetDataId(full);
-        if (entries.TryGetValue(id, out value)) return value;
-        if (!legacy.TryGetValue(full, out value)) return default;
+        CardPreference value = ReadPreference(full, id, out bool migrate);
         // A legacy file may reappear after startup. Migrate before it can be moved again.
-        Set(full, value.Rating, value.Favorite);
+        if (migrate) SetPreference(full, id, value);
         return value;
     }
 
     public void Set(string cardPath, int rating, bool favorite)
     {
         if (!ValidRating(rating)) throw new ArgumentOutOfRangeException(nameof(rating));
-        string id = GetDataId(cardPath);
+        string full = FullPath(cardPath);
+        string id = GetDataId(full);
+        CardPreference value = ReadPreference(full, id, out _);
+        value.Rating = rating;
+        value.Favorite = favorite;
+        SetPreference(full, id, value);
+    }
+
+    public string SetTags(string cardPath, string tags)
+    {
+        string full = FullPath(cardPath);
+        string id = GetDataId(full);
+        CardPreference value = ReadPreference(full, id, out bool migrate);
+        string normalized = NormalizeTags(tags);
+        if (!migrate && value.Tags == normalized) return normalized;
+        value.Tags = normalized;
+        SetPreference(full, id, value);
+        return normalized;
+    }
+
+    CardPreference ReadPreference(string full, string id, out bool migrate)
+    {
+        entries.TryGetValue(id, out CardPreference value);
+        migrate = legacy.TryGetValue(full, out CardPreference previous);
+        return migrate ? Merge(value, previous) : value;
+    }
+
+    void SetPreference(string full, string id, CardPreference value)
+    {
         var next = new Dictionary<string, CardPreference>(entries, StringComparer.OrdinalIgnoreCase);
         var remaining = new Dictionary<string, CardPreference>(legacy, StringComparer.OrdinalIgnoreCase);
-        remaining.Remove(FullPath(cardPath));
-        if (rating == 0 && !favorite) next.Remove(id);
-        else next[id] = new CardPreference { Rating = rating, Favorite = favorite };
+        remaining.Remove(full);
+        if (value.Rating == 0 && !value.Favorite && string.IsNullOrEmpty(value.Tags)) next.Remove(id);
+        else next[id] = value;
         Persist(next, remaining);
     }
 
@@ -150,6 +204,7 @@ public sealed class CardPreferenceStore
             writer.WriteAttributeString(attribute, stored);
             writer.WriteAttributeString("rating", values[key].Rating.ToString());
             writer.WriteAttributeString("favorite", values[key].Favorite.ToString());
+            if (!string.IsNullOrEmpty(values[key].Tags)) writer.WriteAttributeString("tags", values[key].Tags);
             writer.WriteEndElement();
         }
     }

@@ -1,11 +1,13 @@
 using System;
 using System.Collections;
+using System.Globalization;
 using System.IO;
 using BepInEx;
 using ChaCustom;
 using HarmonyLib;
 using KKAPI;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace MiunaKKHelper.CardFavorites;
 
@@ -16,7 +18,14 @@ public sealed class MakerCardFavorites : MonoBehaviour
     internal CardPreferenceStore Store;
     internal MakerCardView Selected;
     string error;
-    GUIStyle titleStyle, nameStyle, buttonStyle, hintStyle;
+    GUIStyle titleStyle, nameStyle, buttonStyle, hintStyle, tagInputStyle;
+    const string TagInputControl = "MiunaCardTags";
+    internal const string DefaultTag = "Az适配";
+    MakerCardView tagEditCard;
+    string tagEditPath, savedTags, tagDraft;
+    Font tagFont;
+    internal Font TagFont => tagFont != null ? tagFont : (tagFont = Font.CreateDynamicFontFromOSFont(
+        new[] { "Microsoft YaHei", "Yu Gothic", "Arial" }, 12));
     Rect panel;
     readonly Vector3[] corners = new Vector3[4];
     CustomFileListCtrl charaList;
@@ -48,6 +57,7 @@ public sealed class MakerCardFavorites : MonoBehaviour
     {
         if (Instance == this) Instance = null;
         Selected = null;
+        if (tagFont != null) Destroy(tagFont);
     }
 
     internal static void Attach(CustomFileListCtrl list)
@@ -134,11 +144,11 @@ public sealed class MakerCardFavorites : MonoBehaviour
     {
         if (KoikatuAPI.GetCurrentGameMode() != GameMode.Maker) return;
         bool rating = RatingMode;
+        if (!rating) tagEditCard = null;
         if (!rating && !CharaLoadVisible) return;
         EnsureStyles();
         float scale = Mathf.Clamp(Screen.height / 1080f, .75f, 1.6f);
         float width = Mathf.Min(254 * scale, Screen.width - 16);
-        float height = 211 * scale;
         RectTransform anchor = rating ? Selected.SideAnchor : charaAnchor;
         Canvas canvas = null;
         if (rating && Selected.Source.imgThumb != null) canvas = Selected.Source.imgThumb.canvas;
@@ -151,6 +161,7 @@ public sealed class MakerCardFavorites : MonoBehaviour
             left = RectTransformUtility.WorldToScreenPoint(camera, corners[0]).x;
         }
         width = Mathf.Min(width, Mathf.Max(160 * scale, left - 20));
+        float height = (rating ? 271 : 211) * width / 254f;
         panel = new Rect(Mathf.Max(8, left - width - 10),
             Mathf.Clamp(Screen.height * .30f, 8, Mathf.Max(8, Screen.height - height - 8)), width, height);
         XuaImguiGuard.Run(() =>
@@ -179,6 +190,7 @@ public sealed class MakerCardFavorites : MonoBehaviour
         buttonStyle.normal.textColor = new Color(.06f, .08f, .12f);
         buttonStyle.hover.textColor = buttonStyle.normal.textColor;
         buttonStyle.active.textColor = buttonStyle.normal.textColor;
+        tagInputStyle = new GUIStyle(GUI.skin.textField) { font = TagFont, richText = false };
     }
 
     void DrawPanel(int id)
@@ -218,7 +230,31 @@ public sealed class MakerCardFavorites : MonoBehaviour
         GUI.enabled = true;
         GUI.backgroundColor = saved;
         GUI.Label(new Rect(114*s, 157*s, 126*s, 26*s), XuaImguiGuard.Plain(value.Rating == 0 ? "未评分" : "评分与喜欢独立"), hintStyle);
-        GUI.Label(new Rect(14*s, 186*s, 226*s, 23*s), XuaImguiGuard.Plain(error ?? "自动保存 · 不修改角色卡"), hintStyle);
+        DrawTags(s, value.Tags);
+        GUI.Label(new Rect(14*s, 244*s, 226*s, 23*s), XuaImguiGuard.Plain(error ?? "收藏与标签保存在本机"), hintStyle);
+    }
+
+    void DrawTags(float s, string tags)
+    {
+        bool changedCard = tagEditCard != Selected || tagEditPath != Selected.CardPath;
+        if (changedCard || savedTags != tags)
+        {
+            if (GUI.GetNameOfFocusedControl() == TagInputControl) GUI.FocusControl(null);
+            tagEditCard = Selected;
+            tagEditPath = Selected.CardPath;
+            savedTags = tags;
+            tagDraft = tags ?? (changedCard ? DefaultTag : "");
+        }
+
+        GUI.Label(new Rect(14*s, 186*s, 226*s, 22*s), XuaImguiGuard.Plain("标签（逗号分隔）"), hintStyle);
+        tagInputStyle.fontSize = Mathf.RoundToInt(13*s);
+        GUI.SetNextControlName(TagInputControl);
+        tagDraft = GUI.TextField(new Rect(14*s, 210*s, 166*s, 28*s), tagDraft, tagInputStyle);
+
+        GUI.enabled = tagDraft != (tags ?? "");
+        bool save = GUI.Button(new Rect(188*s, 210*s, 52*s, 28*s), XuaImguiGuard.Plain("保存"), buttonStyle);
+        GUI.enabled = true;
+        if (save) Save(() => tagDraft = Store.SetTags(tagEditPath, tagDraft) ?? "");
     }
 
     void DrawFilter(float s)
@@ -323,11 +359,13 @@ public sealed class MakerCardFavorites : MonoBehaviour
         catch (Exception) { return false; }
     }
 
-    void Save(int rating, bool favorite)
+    void Save(int rating, bool favorite) => Save(() => Store.Set(Selected.CardPath, rating, favorite));
+
+    void Save(Action write)
     {
         try
         {
-            Store.Set(Selected.CardPath, rating, favorite);
+            write();
             error = null;
             if (AnyFilter) ApplyFilter(charaList);
         }
@@ -346,6 +384,7 @@ public sealed class MakerCardView : MonoBehaviour
     CustomFileWindow window;
     CanvasGroup[] groups;
     CardFrameGraphic frame;
+    CardTagBadge tagBadge;
     internal CardPreference Value;
     float nextIdentityCheck;
     int revision = -1;
@@ -392,7 +431,8 @@ public sealed class MakerCardView : MonoBehaviour
         if (Source == null || Source.info == null || host == null) return;
         string currentPath = Source.info.FullPath;
         if (currentPath != path) { path = currentPath; revision = -1; }
-        if (host.Store != null && Visible && !Source.imgThumb.canvasRenderer.cull
+        bool visible = Visible;
+        if (host.Store != null && visible && !Source.imgThumb.canvasRenderer.cull
             && (revision != host.Store.Revision || Time.unscaledTime >= nextIdentityCheck))
         {
             nextIdentityCheck = Time.unscaledTime + 2f;
@@ -402,6 +442,7 @@ public sealed class MakerCardView : MonoBehaviour
             {
                 MiunaHelperHost.Logger.LogWarning("Invalid card path: " + ex.Message);
                 if (frame != null) frame.enabled = false;
+                if (tagBadge != null) tagBadge.SetVisible(false);
                 return;
             }
             Value = value;
@@ -417,6 +458,7 @@ public sealed class MakerCardView : MonoBehaviour
                 rect.offsetMax = Vector2.zero;
                 frame = go.AddComponent<CardFrameGraphic>();
                 frame.raycastTarget = false;
+                if (tagBadge != null) tagBadge.Rect.SetAsLastSibling();
             }
             if (frame != null && (frame.Rating != value.Rating || frame.Favorite != value.Favorite))
             {
@@ -425,7 +467,21 @@ public sealed class MakerCardView : MonoBehaviour
                 frame.SetVerticesDirty();
             }
         }
-        if (frame != null) frame.enabled = Visible && (frame.Rating != 0 || frame.Favorite);
+        if (frame != null) frame.enabled = visible && (frame.Rating != 0 || frame.Favorite);
+        UpdateTagBadge(host, visible);
+    }
+
+    void UpdateTagBadge(MakerCardFavorites host, bool visible)
+    {
+        bool show = revision >= 0 && visible && !string.IsNullOrEmpty(Value.Tags);
+        if (show)
+        {
+            RectTransform thumb = Source.imgThumb.rectTransform;
+            if (tagBadge == null) tagBadge = new CardTagBadge(thumb, host.TagFont);
+            tagBadge.SetVisible(true);
+            tagBadge.Apply(Value.Tags, Value.Favorite, thumb.rect.width);
+        }
+        else if (tagBadge != null) tagBadge.SetVisible(false);
     }
 
     void OnDestroy()
@@ -434,6 +490,81 @@ public sealed class MakerCardView : MonoBehaviour
         var host = MakerCardFavorites.Instance;
         if (host != null && host.Selected == this) host.Selected = null;
         if (frame != null) Destroy(frame.gameObject);
+        if (tagBadge != null) Destroy(tagBadge.Rect.gameObject);
+    }
+}
+
+sealed class CardTagBadge
+{
+    const float HorizontalPadding = 5f;
+    const float VerticalPadding = 2f;
+    const float MaxTextHeight = 44f;
+    readonly Text label;
+    string tags;
+    bool favorite;
+    float maxWidth;
+
+    internal RectTransform Rect { get; }
+
+    internal CardTagBadge(RectTransform thumbnail, Font font)
+    {
+        var background = new GameObject("Miuna Card Tags", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image)).GetComponent<Image>();
+        Rect = background.rectTransform;
+        Rect.SetParent(thumbnail, false);
+        Rect.anchorMin = Rect.anchorMax = Rect.pivot = new Vector2(1, 1);
+        background.color = new Color(.055f, .065f, .09f, .9f);
+        background.raycastTarget = false;
+
+        label = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text)).GetComponent<Text>();
+        label.rectTransform.SetParent(Rect, false);
+        label.rectTransform.anchorMin = Vector2.zero;
+        label.rectTransform.anchorMax = Vector2.one;
+        label.rectTransform.offsetMin = new Vector2(HorizontalPadding, VerticalPadding);
+        label.rectTransform.offsetMax = new Vector2(-HorizontalPadding, -VerticalPadding);
+        label.font = font;
+        label.fontSize = 12;
+        label.alignment = TextAnchor.UpperRight;
+        label.color = Color.white;
+        label.supportRichText = false;
+        label.raycastTarget = false;
+    }
+
+    internal void SetVisible(bool visible)
+    {
+        if (Rect.gameObject.activeSelf != visible) Rect.gameObject.SetActive(visible);
+    }
+
+    internal void Apply(string value, bool liked, float thumbnailWidth)
+    {
+        float width = Mathf.Max(2 * HorizontalPadding + 1, thumbnailWidth * .73f);
+        if (tags == value && favorite == liked && Mathf.Approximately(maxWidth, width)) return;
+        tags = value;
+        favorite = liked;
+        maxWidth = width;
+
+        // The heart occupies the same corner. Align the label directly beneath it on liked cards.
+        Rect.anchoredPosition = new Vector2(-6, liked ? -27 : -6);
+        string text = tags.Replace(", ", " · ");
+        label.text = XuaImguiGuard.Plain(text);
+        float preferredWidth = Mathf.Ceil(label.preferredWidth) + 2 * HorizontalPadding;
+        Rect.sizeDelta = new Vector2(Mathf.Min(preferredWidth, maxWidth), MaxTextHeight + 2 * VerticalPadding);
+        if (label.preferredHeight > MaxTextHeight) FitText(text);
+        Rect.sizeDelta = new Vector2(Rect.sizeDelta.x, Mathf.Ceil(label.preferredHeight) + 2 * VerticalPadding);
+    }
+
+    void FitText(string text)
+    {
+        // Fit on text-element boundaries so the ellipsis never splits a Unicode character.
+        int[] starts = StringInfo.ParseCombiningCharacters(text);
+        int low = 0, high = starts.Length - 1;
+        while (low < high)
+        {
+            int middle = (low + high + 1) / 2;
+            label.text = XuaImguiGuard.Plain(text.Substring(0, starts[middle]).TrimEnd() + "…");
+            if (label.preferredHeight <= MaxTextHeight) low = middle;
+            else high = middle - 1;
+        }
+        label.text = XuaImguiGuard.Plain(text.Substring(0, starts[low]).TrimEnd() + "…");
     }
 }
 
